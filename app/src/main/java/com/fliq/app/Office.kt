@@ -79,7 +79,7 @@ internal fun resolvePath(baseDir: String, target: String): String {
 
 internal fun isOn(v: String?): Boolean = v == null || (v != "0" && v != "false" && v != "off" && v != "none")
 
-/** Renders Word, Excel, PowerPoint, CSV and text files onto pages, offline, with Android's own text engine. */
+/** Renders Word, Excel, PowerPoint, CSV, text and Markdown files onto pages, offline, with Android's own text engine. */
 object Office {
     private const val MAX_TEXT = 3 * 1024 * 1024
 
@@ -87,6 +87,7 @@ object Office {
     fun render(ctx: Context, s: Src, sink: PageSink) {
         when (s.ext.lowercase(Locale.ROOT)) {
             "csv", "txt" -> renderText(ctx, s, sink)
+            "md", "markdown" -> MarkdownRender.render(readText(ctx, s), sink)
             "docx", "xlsx", "pptx" -> {
                 val tmp = File.createTempFile("fliq_", "." + s.ext.lowercase(Locale.ROOT), ctx.cacheDir)
                 try {

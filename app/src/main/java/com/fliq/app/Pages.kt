@@ -218,6 +218,14 @@ class Flow(private val sink: PageSink, val pw: Int, val ph: Int, val margin: Flo
         y += after
     }
 
+    /** A thin horizontal line (Markdown "---"). */
+    fun rule() {
+        if (!room(10f)) return
+        val p = Paint().apply { color = 0xFF999999.toInt(); strokeWidth = 0.8f }
+        canvas!!.drawLine(margin, y + 4f, margin + contentW, y + 4f, p)
+        y += 10f
+    }
+
     /** A picture scaled to fit the page width. Its bitmap is handed to the sink to recycle later. */
     fun image(bmp: Bitmap, wPt: Float, hPt: Float) {
         sink.hold(bmp)
