@@ -16,7 +16,8 @@ and every file or PDF page is processed one at a time and freed straight away.
 | SVG | PNG / JPG / WebP / BMP / PDF |
 | PDF | pages to PNG / JPG / WebP |
 | PDF | also: PDF to Word (text only) |
-| Word (docx), Excel (xlsx), PowerPoint (pptx), CSV, TXT | convert to PDF / PNG / JPG / WebP |
+| Word (docx), Excel (xlsx), PowerPoint (pptx), CSV, TXT, Markdown (md) | convert to PDF / PNG / JPG / WebP |
+| JPG / PNG / WebP / BMP | **Quality** (JPG, WebP) and **Size** (longest side) settings; pick the same format again to save a resized or recompressed copy (`photo_1280px_q75.jpg`) |
 | anything | rename: Clean, snake_case, Date + name, or your own name |
 
 **Fully offline.** Fliq has no Internet permission and no server: every conversion runs on the phone.
@@ -28,7 +29,9 @@ a light renderer, not Microsoft Office or LibreOffice:
 - Excel: every visible sheet as a table (stored results, dates converted); no charts, merged cells or cell colours. Up to 5000 rows and 40 columns per sheet.
 - PowerPoint: text, pictures, filled shapes and simple tables at their slide positions. No theme backgrounds, charts, SmartArt, animations.
 - PDF to Word: text only, in reading order, paragraphs rebuilt. No images, tables or columns; scanned PDFs (no text) and password-protected PDFs are refused with a message.
-- Old binary formats (.doc, .xls, .ppt), ODF and RTF are not supported.
+- Markdown: headings, paragraphs, bullet/numbered lists, block quotes, fenced code, simple pipe tables, rules, bold/italic/inline code. Links print as "text (url)"; images are not embedded ("[image: alt]"). No HTML blocks, nested quotes or task-list boxes.
+- Old binary formats (.doc, .xls, .ppt), ODF and RTF are not supported (UNSUPPORTED: they would need a bundled office engine, which is not realistic on a phone).
+- DOCX/PPTX/XLSX to PDF is Fliq's own light renderer, not a faithful Office engine (see the notes above).
 - Output is limited to 200 pages per file.
 
 **Several files at once:** select many files, share them to Fliq and pick one format. Mixed selections work too:
@@ -36,6 +39,12 @@ images, PDFs and Office files together can all be converted to PNG, JPG or WebP.
 and the rest still finish. With several images you also get **Merge PDF** (one PDF) next to **PDF** (one each).
 
 Converting and renaming both save a **new copy** next to the original; the original is never touched.
+
+## Checked results
+
+After every save Fliq re-reads the file it wrote: it must be non-empty, have the right signature (JPEG, PNG, WebP, BMP, PDF, DOCX)
+and open again in Android's own decoder (BitmapFactory for pictures, PdfRenderer for PDFs, a zip reader for Word files).
+A result that fails is deleted and reported as an error. This proves the file is readable, not that it looks right.
 
 ## Same-folder saving
 
@@ -78,5 +87,11 @@ Locally, with the Android SDK installed:
 ```
 ./gradlew :app:assembleDebug
 ```
+
+Unit tests (plain JVM, no device): `./gradlew :app:testDebugUnitTest`. They cover the Markdown reader, image size/quality
+arithmetic, output validation and renaming. The Android-specific code (decoders, PdfDocument/PdfRenderer, MediaStore saving)
+is only compiled in CI; it has not been run on a device by the automated checks.
+
+The workflow `Docker Image CI` is manual only: Fliq is an Android app and has no Dockerfile.
 
 Min Android 10 (API 29).
