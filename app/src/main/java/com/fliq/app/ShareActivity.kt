@@ -30,6 +30,9 @@ class ShareActivity : Activity() {
     private lateinit var scroll: ScrollView
     private val actions = ArrayList<View>()   // buttons that are dimmed while a job runs
     private var nameField: EditText? = null
+    private var opts = ConvertOptions()
+    private lateinit var convertBox: LinearLayout
+    private val convertViews = ArrayList<View>()
     private var busy = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -97,23 +100,10 @@ class ShareActivity : Activity() {
 
         // Convert
         col.addView(sectionLabel("Convert to"))
-        val targets = Converter.targetsFor(srcs)
-        if (targets.isEmpty()) {
-            val msg = if (srcs.size > 1 && srcs.any { it.kind == Kind.OTHER }) {
-                "Some selected files can't be converted yet. Select only images, PDF, docx, xlsx, pptx, csv or txt files."
-            } else {
-                "No conversion for this file type yet. (Old .doc/.xls/.ppt files aren't supported offline.)"
-            }
-            col.addView(tv(msg, 13f, MUTED))
-        } else {
-            val buttons = targets.map { t -> act(pill(t.label) { convert(t) }) }.toMutableList()
-            if (Converter.canMerge(srcs)) buttons.add(act(pill("Merge PDF") { convert(Target.PDF, true) }))
-            buttons.chunked(3).forEach { chunk ->
-                val views = ArrayList<View>(chunk)
-                while (views.size < 3) views.add(View(this))
-                col.addView(row(views).apply { setPadding(0, 0, 0, dp(8)) })
-            }
-        }
+        if (Converter.supportsOptions(srcs)) col.addView(optionsRow())
+        convertBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(convertBox)
+        fillConvert()
 
         // Rename
         col.addView(sectionLabel("Rename"))
@@ -172,6 +162,61 @@ class ShareActivity : Activity() {
         return scroll
     }
 
+    /** Rebuilds the format buttons; called again when the quality/size settings change what is on offer. */
+    private fun fillConvert() {
+        actions.removeAll(convertViews)
+        convertViews.clear()
+        convertBox.removeAllViews()
+        val targets = Converter.targetsFor(srcs, opts)
+        if (targets.isEmpty()) {
+            val msg = if (srcs.size > 1 && srcs.any { it.kind == Kind.OTHER }) {
+                "Some selected files can't be converted yet. Select only images, PDF, docx, xlsx, pptx, csv, txt or md files."
+            } else {
+                "No conversion for this file type yet. (Old .doc/.xls/.ppt files aren't supported offline.)"
+            }
+            convertBox.addView(tv(msg, 13f, MUTED))
+            return
+        }
+        val buttons = targets.map { t -> pill(t.label) { convert(t) } }.toMutableList()
+        if (Converter.canMerge(srcs)) buttons.add(pill("Merge PDF") { convert(Target.PDF, true) })
+        buttons.forEach {
+            convertViews.add(it)
+            actions.add(it)
+            if (busy) it.alpha = 0.4f
+        }
+        buttons.chunked(3).forEach { chunk ->
+            val views = ArrayList<View>(chunk)
+            while (views.size < 3) views.add(View(this))
+            convertBox.addView(row(views).apply { setPadding(0, 0, 0, dp(8)) })
+        }
+    }
+
+    /** Two small cycling buttons: JPG/WebP quality and the longest side of the result. 0 = automatic. */
+    private fun optionsRow(): View {
+        fun qText() = "Quality: " + if (opts.quality > 0) "${opts.quality}" else "auto"
+        fun sText() = "Size: " + if (opts.maxSide > 0) "${opts.maxSide}px" else "original"
+        lateinit var q: TextView
+        lateinit var sz: TextView
+        q = act(pill(qText()) {
+            val p = ConvertOptions.QUALITY_PRESETS
+            opts = opts.copy(quality = p[(p.indexOf(opts.quality) + 1) % p.size])
+            q.text = qText()
+            fillConvert()
+        })
+        sz = act(pill(sText()) {
+            val p = ConvertOptions.SIZE_PRESETS
+            opts = opts.copy(maxSide = p[(p.indexOf(opts.maxSide) + 1) % p.size])
+            sz.text = sText()
+            fillConvert()
+        })
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(row(listOf(q, sz)).apply { setPadding(0, 0, 0, dp(6)) })
+        box.addView(tv("Tap to change. Quality applies to JPG and WebP. Size only shrinks pictures. " +
+            "Choosing the same format again saves a resized or recompressed copy.", 12f, MUTED)
+            .apply { setPadding(dp(2), 0, 0, dp(12)) })
+        return box
+    }
+
     private fun act(v: TextView): TextView {
         actions.add(v)
         return v
@@ -203,8 +248,10 @@ class ShareActivity : Activity() {
 
     // ---------- actions ----------
 
-    private fun convert(t: Target, merge: Boolean = false) =
-        startJob("Converting") { progress -> Converter.convert(this, srcs, t, merge, progress) }
+    private fun convert(t: Target, merge: Boolean = false) {
+        val chosen = opts   // settings as they were when the button was tapped
+        startJob("Converting") { progress -> Converter.convert(this, srcs, t, merge, chosen, progress) }
+    }
 
     private fun rename(newBase: (Src, Int) -> String) =
         startJob("Saving") { _ -> Renamer.renameAll(this, srcs, newBase) }

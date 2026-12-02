@@ -22,7 +22,6 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 enum class Target(val label: String, val ext: String, val mime: String) {
     JPG("JPG", "jpg", "image/jpeg"),
@@ -30,7 +29,10 @@ enum class Target(val label: String, val ext: String, val mime: String) {
     WEBP("WebP", "webp", "image/webp"),
     BMP("BMP", "bmp", "image/bmp"),
     PDF("PDF", "pdf", "application/pdf"),
-    DOCX("Word", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+    DOCX("Word", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+
+    /** JPG and WebP have a quality setting; PNG and BMP are lossless. */
+    val lossy: Boolean get() = this == JPG || this == WEBP
 }
 
 /**
@@ -51,14 +53,19 @@ object Converter {
     }
 
     /** Formats every selected file can be converted to. A mixed selection gets the common ones (JPG/PNG/WebP). */
-    fun targetsFor(srcs: List<Src>): List<Target> {
+    fun targetsFor(srcs: List<Src>, opts: ConvertOptions = ConvertOptions()): List<Target> {
         if (srcs.isEmpty()) return emptyList()
         var common: Set<Target> = Target.values().toSet()
         for (s in srcs) common = common intersect offered(s.kind)
         return Target.values().filter { t ->
-            t in common && !srcs.all { it.kind == Kind.IMAGE && normExt(it.ext) == t.ext }
+            // Same-format images are only offered when a size/quality setting would actually change them.
+            t in common && !(srcs.all { it.kind == Kind.IMAGE && normExt(it.ext) == t.ext } && !opts.changes(t.lossy))
         }
     }
+
+    /** The quality/size settings apply to images, SVG and PDF pages; Office files are drawn at a fixed size. */
+    fun supportsOptions(srcs: List<Src>): Boolean =
+        srcs.any { it.kind == Kind.IMAGE || it.kind == Kind.SVG || it.kind == Kind.PDF }
 
     /** One PDF from several files is only offered when every file is an image or SVG. */
     fun canMerge(srcs: List<Src>): Boolean =
@@ -73,10 +80,12 @@ object Converter {
      * Converts every file to [t] and saves each next to its original, one file at a time.
      * A file that fails is reported but does not stop the others. [merge] makes one PDF from all images.
      */
-    fun convert(ctx: Context, srcs: List<Src>, t: Target, merge: Boolean, progress: (Int, Int) -> Unit): JobResult {
+    fun convert(
+        ctx: Context, srcs: List<Src>, t: Target, merge: Boolean, opts: ConvertOptions, progress: (Int, Int) -> Unit
+    ): JobResult {
         if (merge && t == Target.PDF && canMerge(srcs)) {
-            val one = Saver.save(ctx, srcs[0].dir, srcs[0].base + "_merged.pdf", Target.PDF.mime) { os ->
-                writePdf(ctx, srcs, os, progress)
+            val one = Verify.save(ctx, srcs[0].dir, srcs[0].base + "_merged.pdf", Target.PDF.mime) { os ->
+                writePdf(ctx, srcs, os, opts, progress)
             }
             return JobResult(listOf(one))
         }
@@ -86,7 +95,7 @@ object Converter {
         srcs.forEachIndexed { i, s ->
             progress(i, srcs.size)
             try {
-                out += convertOne(ctx, s, t, inner)
+                out += convertOne(ctx, s, t, opts, inner)
             } catch (e: OutOfMemoryError) {
                 failed += s.name + ": not enough memory"
             } catch (e: Exception) {
@@ -96,17 +105,21 @@ object Converter {
         return JobResult(out, failed)
     }
 
-    private fun convertOne(ctx: Context, s: Src, t: Target, progress: (Int, Int) -> Unit): List<Saved> =
+    private fun convertOne(ctx: Context, s: Src, t: Target, opts: ConvertOptions, progress: (Int, Int) -> Unit): List<Saved> =
         when (s.kind) {
             Kind.IMAGE, Kind.SVG -> when {
-                s.kind == Kind.IMAGE && normExt(s.ext) == t.ext -> emptyList()  // already in that format
+                s.kind == Kind.IMAGE && normExt(s.ext) == t.ext && !opts.changes(t.lossy) ->
+                    emptyList()  // already in that format and nothing to resize or recompress
                 t == Target.PDF -> listOf(
-                    Saver.save(ctx, s.dir, s.base + ".pdf", t.mime) { os -> writePdf(ctx, listOf(s), os, noProgress) }
+                    Verify.save(ctx, s.dir, s.base + ".pdf", t.mime) { os -> writePdf(ctx, listOf(s), os, opts, noProgress) }
                 )
                 else -> {
-                    val bmp = loadBitmap(ctx, s, 0)
+                    val bmp = loadBitmap(ctx, s, opts.maxSide)
+                    // Same format again (resize / recompress): add a suffix so the original is never replaced.
+                    val sameFormat = s.kind == Kind.IMAGE && normExt(s.ext) == t.ext
+                    val name = s.base + (if (sameFormat) opts.suffix(t.lossy) else "") + "." + t.ext
                     try {
-                        listOf(Saver.save(ctx, s.dir, s.base + "." + t.ext, t.mime) { os -> encode(bmp, t, os) })
+                        listOf(Verify.save(ctx, s.dir, name, t.mime) { os -> encode(bmp, t, opts, os) })
                     } finally {
                         bmp.recycle()
                     }
@@ -114,12 +127,12 @@ object Converter {
             }
             Kind.PDF ->
                 if (t == Target.DOCX) {
-                    listOf(Saver.save(ctx, s.dir, s.base + ".docx", t.mime) { os -> PdfToDocx.convert(readPdf(ctx, s), os) })
+                    listOf(Verify.save(ctx, s.dir, s.base + ".docx", t.mime) { os -> PdfToDocx.convert(readPdf(ctx, s), os) })
                 } else {
-                    pdfToImages(ctx, s, t, progress)
+                    pdfToImages(ctx, s, t, opts, progress)
                 }
             Kind.OFFICE ->
-                if (t == Target.PDF) officeToPdf(ctx, s, t) else officeToImages(ctx, s, t)
+                if (t == Target.PDF) officeToPdf(ctx, s, t) else officeToImages(ctx, s, t, opts)
             Kind.OTHER -> throw IOException("can't convert this file type yet")
         }
 
@@ -136,16 +149,8 @@ object Converter {
                 decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 decoder.isMutableRequired = true
                 decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
-                val w = info.size.width
-                val h = info.size.height
-                val longSide = max(w, h)
-                var k = 1.0
-                if (maxSide in 1 until longSide) k = maxSide.toDouble() / longSide
-                val px = w.toDouble() * h * k * k
-                if (px > MAX_PIXELS) k *= sqrt(MAX_PIXELS / px)
-                if (k < 1.0) {
-                    decoder.setTargetSize(max(1, (w * k).roundToInt()), max(1, (h * k).roundToInt()))
-                }
+                ImageMath.targetSize(info.size.width, info.size.height, maxSide, MAX_PIXELS)
+                    ?.let { decoder.setTargetSize(it.first, it.second) }
             }
         } catch (e: IOException) {
             throw IOException("Can't read this image")
@@ -178,11 +183,11 @@ object Converter {
     // ---------- encoding ----------
 
     @Suppress("DEPRECATION")
-    private fun encode(bmp: Bitmap, t: Target, os: OutputStream) {
+    private fun encode(bmp: Bitmap, t: Target, opts: ConvertOptions, os: OutputStream) {
         when (t) {
             Target.JPG -> {
                 whiteBehind(bmp)
-                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 92, os)) throw IOException("JPG encode failed")
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, opts.jpegQuality(), os)) throw IOException("JPG encode failed")
             }
             Target.PNG -> {
                 if (!bmp.compress(Bitmap.CompressFormat.PNG, 100, os)) throw IOException("PNG encode failed")
@@ -190,7 +195,7 @@ object Converter {
             Target.WEBP -> {
                 val f = if (Build.VERSION.SDK_INT >= 30) Bitmap.CompressFormat.WEBP_LOSSY
                 else Bitmap.CompressFormat.WEBP
-                if (!bmp.compress(f, 90, os)) throw IOException("WebP encode failed")
+                if (!bmp.compress(f, opts.webpQuality(), os)) throw IOException("WebP encode failed")
             }
             Target.BMP -> writeBmp(bmp, os)
             Target.PDF, Target.DOCX -> throw IllegalStateException("${t.label} is not an image format")
@@ -240,7 +245,7 @@ object Converter {
 
     // ---------- images -> PDF (own tiny streaming writer: one JPEG in memory at a time) ----------
 
-    private fun writePdf(ctx: Context, srcs: List<Src>, os: OutputStream, progress: (Int, Int) -> Unit) {
+    private fun writePdf(ctx: Context, srcs: List<Src>, os: OutputStream, opts: ConvertOptions, progress: (Int, Int) -> Unit) {
         val n = srcs.size
         val offs = LongArray(3 + 3 * n)          // index = object number
         var pos = 0L
@@ -256,13 +261,13 @@ object Converter {
         val kids = StringBuilder()
         for (i in 0 until n) {
             progress(i, n)
-            val bmp = loadBitmap(ctx, srcs[i], PDF_IMG_SIDE)
+            val bmp = loadBitmap(ctx, srcs[i], if (opts.maxSide > 0) min(opts.maxSide, PDF_IMG_SIDE) else PDF_IMG_SIDE)
             val w = bmp.width
             val h = bmp.height
             val jpg = ByteArrayOutputStream()
             try {
                 whiteBehind(bmp)
-                if (!bmp.compress(Bitmap.CompressFormat.JPEG, 90, jpg)) throw IOException("Encode failed")
+                if (!bmp.compress(Bitmap.CompressFormat.JPEG, opts.jpegQuality(90), jpg)) throw IOException("Encode failed")
             } finally {
                 bmp.recycle()
             }
@@ -306,12 +311,12 @@ object Converter {
 
     // ---------- PDF -> images (one page in memory at a time) ----------
 
-    private fun pdfToImages(ctx: Context, s: Src, t: Target, progress: (Int, Int) -> Unit): List<Saved> {
+    private fun pdfToImages(ctx: Context, s: Src, t: Target, opts: ConvertOptions, progress: (Int, Int) -> Unit): List<Saved> {
         val tmp = File.createTempFile("fliq_", ".pdf", ctx.cacheDir)
         try {
             (ctx.contentResolver.openInputStream(s.uri) ?: throw IOException("Cannot open file"))
                 .use { i -> tmp.outputStream().use { o -> i.copyTo(o) } }
-            return pdfFileToImages(ctx, tmp, s, t, progress)
+            return pdfFileToImages(ctx, tmp, s, t, opts, progress)
         } finally {
             tmp.delete()
         }
@@ -322,18 +327,18 @@ object Converter {
         val sink = PdfSink()
         try {
             Office.render(ctx, s, sink)
-            return listOf(Saver.save(ctx, s.dir, s.base + ".pdf", t.mime) { os -> sink.writeTo(os) })
+            return listOf(Verify.save(ctx, s.dir, s.base + ".pdf", t.mime) { os -> sink.writeTo(os) })
         } finally {
             sink.close()
         }
     }
 
     /** Same pages as images, each saved as soon as it is drawn (one page bitmap in memory at a time). */
-    private fun officeToImages(ctx: Context, s: Src, t: Target): List<Saved> {
+    private fun officeToImages(ctx: Context, s: Src, t: Target, opts: ConvertOptions): List<Saved> {
         val out = ArrayList<Saved>()
         val sink = ImageSink(2f) { bmp, n ->
             val name = s.base + "_p" + n.toString().padStart(2, '0') + "." + t.ext
-            out += Saver.save(ctx, s.dir, name, t.mime) { os -> encode(bmp, t, os) }
+            out += Verify.save(ctx, s.dir, name, t.mime) { os -> encode(bmp, t, opts, os) }
         }
         try {
             Office.render(ctx, s, sink)
@@ -362,7 +367,7 @@ object Converter {
     }
 
     /** Renders [pdf] page by page; the images are named after [s] and saved next to it. */
-    private fun pdfFileToImages(ctx: Context, pdf: File, s: Src, t: Target, progress: (Int, Int) -> Unit): List<Saved> {
+    private fun pdfFileToImages(ctx: Context, pdf: File, s: Src, t: Target, opts: ConvertOptions, progress: (Int, Int) -> Unit): List<Saved> {
         val out = ArrayList<Saved>()
         val pfd = ParcelFileDescriptor.open(pdf, ParcelFileDescriptor.MODE_READ_ONLY)
         val renderer = try {
@@ -379,10 +384,10 @@ object Converter {
             val digits = pages.toString().length
             for (i in 0 until pages) {
                 progress(i, pages)
-                val bmp = renderPage(renderer, i)
+                val bmp = renderPage(renderer, i, opts.maxSide)
                 try {
                     val name = s.base + "_p" + (i + 1).toString().padStart(digits, '0') + "." + t.ext
-                    out += Saver.save(ctx, s.dir, name, t.mime) { os -> encode(bmp, t, os) }
+                    out += Verify.save(ctx, s.dir, name, t.mime) { os -> encode(bmp, t, opts, os) }
                 } finally {
                     bmp.recycle()
                 }
@@ -394,12 +399,13 @@ object Converter {
         return out
     }
 
-    private fun renderPage(r: PdfRenderer, index: Int): Bitmap {
+    private fun renderPage(r: PdfRenderer, index: Int, maxSide: Int): Bitmap {
         val page = r.openPage(index)
         try {
             val pw = page.width
             val ph = page.height
-            val k = min(2f, PDF_RENDER_SIDE / max(pw, ph).toFloat())
+            val side = if (maxSide > 0) min(maxSide, PDF_RENDER_SIDE) else PDF_RENDER_SIDE
+            val k = min(2f, side / max(pw, ph).toFloat())
             val bmp = Bitmap.createBitmap(
                 max(1, (pw * k).roundToInt()), max(1, (ph * k).roundToInt()), Bitmap.Config.ARGB_8888
             )
