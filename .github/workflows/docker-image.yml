@@ -1,18 +1,19 @@
 name: Docker Image CI
 
+# Fliq is an Android app with no server and no Dockerfile, so this workflow (the GitHub starter template)
+# used to fail on every push with "open Dockerfile: no such file". It now only runs by hand and says so.
 on:
-  push:
-    branches: [ "main" ]
-  pull_request:
-    branches: [ "main" ]
+  workflow_dispatch:
 
 jobs:
-
   build:
-
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v4
-    - name: Build the Docker image
-      run: docker build . --file Dockerfile --tag my-image-name:$(date +%s)
+      - uses: actions/checkout@v4
+      - name: Build the Docker image (only if a Dockerfile exists)
+        run: |
+          if [ -f Dockerfile ]; then
+            docker build . --file Dockerfile --tag fliq-image:ci
+          else
+            echo "No Dockerfile in this repository: Fliq is an Android app, there is no image to build."
+          fi
