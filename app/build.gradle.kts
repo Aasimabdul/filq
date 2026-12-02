@@ -51,4 +51,7 @@ android {
 dependencies {
     // Only dependency: tiny SVG renderer. No AndroidX, no Compose, no coroutines -> small APK, low RAM.
     implementation("com.caverock:androidsvg-aar:1.4")
+
+    // Unit tests only (JVM, no device): not part of the APK.
+    testImplementation("junit:junit:4.13.2")
 }
