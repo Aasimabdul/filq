@@ -78,6 +78,9 @@ object Saver {
                     return insert(ctx, coll, dir, name, mime, true, write)
                 } catch (e: IllegalArgumentException) {
                 } catch (e: SecurityException) {
+                } catch (e: IOException) {
+                    // Some providers accept the MediaStore insert but reject the write.
+                    // insert() removes the incomplete item before propagating the error.
                 }
             }
         }
